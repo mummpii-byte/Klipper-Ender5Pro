@@ -1,0 +1,64 @@
+name: Klipper Ender 5 Pro GD32
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Compilar firmware para Beam 2.0.0
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          # Generador de firmware, no flashea la impresora.
+          set -euo pipefail
+          DEST="$(pwd -P)"
+          BUILD="$(mktemp -d "$HOME/beam-ender5-build.XXXXXXXX")"
+          echo "Instalando herramientas de compilacion..."
+          sudo apt-get update
+          sudo apt-get install -y git build-essential gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libncurses-dev python3
+          # Obtener la revision de Klipper fijada por el submodulo de Beam 2.0.0.
+          git clone --depth 1 --branch 2.0.0 https://github.com/utkabobr/BeamKlipper.git "$BUILD/BeamKlipper"
+          cd "$BUILD/BeamKlipper"
+          git submodule update --init -- app/src/main/klipper
+          cd app/src/main/klipper
+          make clean
+          cat > .config <<'CONFIG'
+          CONFIG_LOW_LEVEL_OPTIONS=y
+          CONFIG_MACH_STM32=y
+          CONFIG_MACH_STM32F103=y
+          CONFIG_STM32F103GD_DISABLE_SWD=y
+          CONFIG_STM32_FLASH_START_7000=y
+          CONFIG_STM32_CLOCK_REF_8M=y
+          CONFIG_STM32_SERIAL_USART1=y
+          CONFIG_SERIAL_BAUD=250000
+          CONFIG
+          cp .config "$BUILD/requested.config"
+          make olddefconfig
+          # No compilar si la revision del codigo no acepta todos los parametros.
+          while IFS= read -r setting; do
+            if ! grep -Fxq "$setting" .config; then
+              echo "ERROR: configuracion no aceptada: $setting" >&2
+              exit 1
+            fi
+          done < "$BUILD/requested.config"
+          make -j"$(nproc)"
+          test -s out/klipper.bin
+          # Verificar direccion de enlace antes de exportar.
+          arm-none-eabi-objdump -h out/klipper.elf | grep -Ei '08007000|080070[0-9a-f]{2}'
+          cp out/klipper.bin "$DEST/klipper_ender5pro_gd32.bin"
+          cp .config "$DEST/klipper_ender5pro_gd32.config.txt"
+          { git rev-parse HEAD; sha256sum "$DEST/klipper_ender5pro_gd32.bin"; } > "$DEST/klipper_ender5pro_gd32_build.txt"
+          echo "Firmware generado en: $DEST/klipper_ender5pro_gd32.bin"
+          echo "No se ha flasheado nada. Revisa la configuracion y prepara una recuperacion de Marlin antes de flashear."
+      - name: Descargar resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: Klipper-Ender5Pro-GD32
+          path: |
+            klipper_ender5pro_gd32.bin
+            klipper_ender5pro_gd32.config.txt
+            klipper_ender5pro_gd32_build.txt
+          if-no-files-found: error
